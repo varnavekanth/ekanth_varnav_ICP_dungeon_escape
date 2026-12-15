@@ -50,6 +50,60 @@ PLAYER_HIT_RECT = pg.Rect(0,0, TILESIZE-5, TILESIZE-5)
 PLAYER_JUMP = 50
 PLAYER_MAX_SPEED = 10
 
+# additional collision hitboxes
+PLAYER_DAMAGE_RECT = pg.Rect(0, 0, 25, 25)
+PORTAL_HIT_RECT = pg.Rect(0, 0, 20, 28)
+
+# spike hitbox settings
+SPIKE_HITBOX_DEPTH = 8
+SPIKE_HITBOX_MARGIN = 2
+SPIKE_SAFE_CLEARANCE = 4
+
+# player health settings
+PLAYER_MAX_HEALTH = 3
+
+# heart display settings
+HEART_HUD_SIZE_SINGLE = (22, 20)
+HEART_HUD_SIZE_MULTI = (18, 16)
+HEART_RESULTS_SIZE = (24, 22)
+HEART_SPACING = 6
+
+# spike damage and slowdown settings
+SPIKE_IMPACT_DELAY = 100
+SPIKE_SLOWDOWN_DURATION = 1500
+SPIKE_SPEED_MULTIPLIER = 0.5
+SPIKE_ACC_MULTIPLIER = 0.5
+
+# spike damage animation settings
+DAMAGE_FLASH_INTERVAL = 125
+DAMAGE_FLASH_COUNT = 3
+
+# colors used for the different damage effects
+DAMAGE_TINT = (190, 125, 65)
+SLOWDOWN_TINT = (135, 135, 135)
+STATUE_TINT = (55, 55, 55)
+INCOMPLETE_COLOR = (188, 133, 85)
+
+# strength of each tint
+DAMAGE_TINT_STRENGTH = 0.6
+SLOWDOWN_TINT_STRENGTH = 0.6
+STATUE_TINT_STRENGTH = 0.85
+
+# spike tiles and their positions on the sprite sheet
+SPIKE_TYPES = {
+    '^': (0, "bottom"),
+    '>': (32, "left"),
+    'v': (64, "top"),
+    '<': (96, "right"),
+    '2': (128, "bottom_left"),
+    '3': (160, "bottom_right"),
+    '4': (192, "top_left"),
+    '5': (224, "top_right")
+}
+
+# display collision hitboxes for testing
+SHOW_HITBOXES = False
+
 # animation settings
 PLAYER_ANIMATION_FPS = 4
 PLAYER_IDLE_DELAY = 500
@@ -66,6 +120,10 @@ MENU_DARKNESS = 35
 BASE_SCORE = 100000
 TIME_OFFSET = 20
 COIN_MULTIPLIER = 0.05
+
+# penalties for incomplete players
+INCOMPLETE_TIME_PENALTY = 10
+INCOMPLETE_SCORE_PENALTY = 0.05
 
 # milestone animation settings
 TIMER_MILESTONE = 30

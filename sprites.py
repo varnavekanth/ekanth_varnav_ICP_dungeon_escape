@@ -17,6 +17,10 @@ vec = pg.math.Vector2
 def collide_hit_rect(one, two):
     return one.hit_rect.colliderect(two.rect)
 
+# check whether the player touches a portal's hitbox
+def collide_portal(player, portal):
+    return player.hit_rect.colliderect(portal.hit_rect)
+
 def collide_with_walls(sprite, group, dir):
     # keep track of whether the sprite has landed on a wall
     landed = False
@@ -78,6 +82,15 @@ class Player(Sprite):
         self.player_number = player_number
         # keep track of whether the player has reached the exit portal
         self.finished = False
+        # keep track of whether the player has lost all their hearts
+        self.incomplete = False
+        # keep track of the player's remaining health
+        self.health = PLAYER_MAX_HEALTH
+        # keep track of the spike slowdown and impact delay
+        self.slowdown_until = 0
+        self.impact_start = None
+        # keep track of the player's damage flash animation
+        self.damage_flash_start = None
         # keep track of the player's level score calculation
         self.base_score = 0
         self.coin_multiplier = 1
@@ -94,17 +107,22 @@ class Player(Sprite):
         # make the player face right when spawning
         self.facing = "right"
         self.image = self.right_frames[0]
-        # create the regular rect and hit rect for the player
+        # create the regular, physical, and damage hitboxes
         self.rect = self.image.get_rect()
         self.hit_rect = PLAYER_HIT_RECT.copy()
+        self.damage_rect = PLAYER_DAMAGE_RECT.copy()
         # set the starting velocity and position of the player
         self.vel = vec(0,0)
         self.acc = vec(0,0)
         # position the player in the center of the spawn tile
         self.pos = vec(x*TILESIZE + TILESIZE/2, y*TILESIZE + TILESIZE/2)
-        # make the player's hit rect match its starting position
+        # make the player's rectangles match its starting position
         self.hit_rect.center = self.pos
         self.rect.center = self.pos
+        self.damage_rect.center = self.hit_rect.center
+        # remember the player's most recent safe position and facing direction
+        self.safe_pos = self.pos.copy()
+        self.safe_facing = self.facing
         # set up the variables used for player animation
         self.current_frame = 0
         self.dir = "none"
@@ -125,8 +143,8 @@ class Player(Sprite):
         print("player initialized...")
 
     def update_timer(self):
-        # stop updating the timer once the player has finished
-        if self.finished:
+        # stop updating the timer once the player is finished or incomplete
+        if self.finished or self.incomplete:
             return
         # start the timer when a movement key is first pressed
         if not self.timer_started:
@@ -140,6 +158,10 @@ class Player(Sprite):
         milestone = TIMER_MILESTONE * 1000
         if self.elapsed_time // milestone > old_time // milestone:
             self.timer_flash_start = self.game.active_time
+    
+    def is_slowed(self):
+        # check whether the player's slowdown is still active
+        return self.game.active_time < self.slowdown_until
     
     def get_keys(self):
         # reset the player's direction before checking which keys are pressed
@@ -179,7 +201,10 @@ class Player(Sprite):
         self.jump_key_held = jump_pressed
         # reduce horizontal acceleration in air
         if self.jumping:
-            self.acc.x *= 0.7071 
+            self.acc.x *= 0.7071
+        # reduce horizontal acceleration while slowed
+        if self.is_slowed():
+            self.acc.x *= SPIKE_ACC_MULTIPLIER
 
     def collide_with_stuff(self, wall):
         # change the wall's image if it has not already been hit
@@ -215,14 +240,55 @@ class Player(Sprite):
             if hits:
                 self.jumping = False
 
+    def is_damage_flashing(self):
+        # check whether the damage animation has started
+        if self.damage_flash_start is None:
+            return False
+        # calculate how long the player has been flashing
+        elapsed = self.game.active_time - self.damage_flash_start
+        # determine the current part of the flashing animation
+        interval = int(elapsed // DAMAGE_FLASH_INTERVAL)
+        # alternate between the damage tint and the regular appearance
+        return interval < DAMAGE_FLASH_COUNT * 2 and interval % 2 == 0
+
+    def get_animation_frames(self):
+        # choose the frames based on the player's current state
+        if self.is_slowed():
+            if self.is_damage_flashing():
+                if self.facing == "right":
+                    return self.damage_right_frames
+                else:
+                    return self.damage_left_frames
+            else:
+                if self.facing == "right":
+                    return self.slowed_right_frames
+                else:
+                    return self.slowed_left_frames
+        # use the normal frames when the player has recovered
+        if self.facing == "right":
+            return self.right_frames
+        else:
+            return self.left_frames
+    
+    def animate_statue(self):
+        # flash orange before becoming a permanent statue
+        if self.is_damage_flashing():
+            if self.facing == "right":
+                self.image = self.damage_right_frames[0]
+            else:
+                self.image = self.damage_left_frames[0]
+        # use the permanent dark gray statue frame
+        else:
+            if self.facing == "right":
+                self.image = self.statue_right
+            else:
+                self.image = self.statue_left
+    
     def animate(self):
         # get the elapsed animation time
         elapsed = self.game.animation_dt
-        # choose the animation frames based on the facing direction
-        if self.facing == "right":
-            frames = self.right_frames
-        else:
-            frames = self.left_frames
+        # choose the animation frames based on direction and damage effects
+        frames = self.get_animation_frames()
         # reset the idle timer whenever a movement key is pressed
         if self.movement_pressed:
             self.idle_time = 0
@@ -256,6 +322,23 @@ class Player(Sprite):
         # display the correct animation frame
         self.image = frames[self.current_frame]
 
+    def tint_image(self, image, color, strength):
+        # create a copy so the original sprite is not modified
+        tinted = image.copy()
+        # go through every pixel in the image
+        for y in range(image.get_height()):
+            for x in range(image.get_width()):
+                pixel = image.get_at((x, y))
+                # only tint visible pixels
+                if pixel.a > 0:
+                    # blend the original pixel with the tint color
+                    red = int(pixel.r * (1 - strength) + color[0] * strength)
+                    green = int(pixel.g * (1 - strength) + color[1] * strength)
+                    blue = int(pixel.b * (1 - strength) + color[2] * strength)
+                    # preserve the original pixel's transparency
+                    tinted.set_at((x, y), (red, green, blue, pixel.a))
+        return tinted
+    
     # load the different frames used for the player's animation
     def load_images(self):
         # choose the correct set of frames for each player
@@ -284,10 +367,19 @@ class Player(Sprite):
             left_default,
             left_tall
         ]
+        # create the orange damage animation frames
+        self.damage_right_frames = [self.tint_image(frame, DAMAGE_TINT, DAMAGE_TINT_STRENGTH) for frame in self.right_frames]
+        self.damage_left_frames = [self.tint_image(frame, DAMAGE_TINT, DAMAGE_TINT_STRENGTH) for frame in self.left_frames]
+        # create the gray slowdown animation frames
+        self.slowed_right_frames = [self.tint_image(frame, SLOWDOWN_TINT, SLOWDOWN_TINT_STRENGTH) for frame in self.right_frames]
+        self.slowed_left_frames = [self.tint_image(frame, SLOWDOWN_TINT, SLOWDOWN_TINT_STRENGTH) for frame in self.left_frames]
+        # create the default statue frames
+        self.statue_right = self.tint_image(self.right_frames[0], STATUE_TINT, STATUE_TINT_STRENGTH)
+        self.statue_left = self.tint_image(self.left_frames[0], STATUE_TINT, STATUE_TINT_STRENGTH)
 
     def collect_coins(self):
         # prevent players from collecting coins after finishing the level
-        if not self.finished:
+        if not self.finished and not self.incomplete:
             # check to see if the player has collided with a coin
             hits = pg.sprite.spritecollide(self, self.game.all_coins, True)
             if hits:
@@ -305,31 +397,160 @@ class Player(Sprite):
     def calculate_level_score(self):
         # convert the player's completion time into seconds
         seconds = self.elapsed_time / 1000
+        # apply the time penalty if the player is incomplete
+        if self.incomplete:
+            seconds += INCOMPLETE_TIME_PENALTY
         # calculate the base score using the player's time
         self.base_score = BASE_SCORE / (seconds + TIME_OFFSET)
         # increase the multiplier based on the coins collected
         self.coin_multiplier = 1 + COIN_MULTIPLIER * self.coins
-        # multiply the base score by the coin multiplier
-        self.level_score = int(self.base_score * self.coin_multiplier)
+        # calculate the player's score before rounding
+        score = self.base_score * self.coin_multiplier
+        # apply the additional incomplete score penalty
+        if self.incomplete:
+            score *= 1 - INCOMPLETE_SCORE_PENALTY
+        # round down the player's final level score
+        self.level_score = int(score)
         # add the earned level score to the player's total score
         if self.player_number == 1:
             self.game.score += self.level_score
         else:
             self.game.score2 += self.level_score
     
+    def save_safe_position(self):
+        # only save positions while the player is grounded and still playing
+        if not self.grounded or self.finished or self.incomplete:
+            return
+        # make sure the player is not overlapping any walls
+        if pg.sprite.spritecollide(self, self.game.all_walls, False, collide_hit_rect):
+            return
+        # create a larger rectangle to check for nearby spikes
+        clearance_rect = self.damage_rect.inflate(SPIKE_SAFE_CLEARANCE * 2, SPIKE_SAFE_CLEARANCE * 2)
+        # do not save positions that are too close to spikes
+        for spike in self.game.all_spikes:
+            if spike.touches_rect(clearance_rect):
+                return
+        # save the player's current position and facing direction
+        self.safe_pos = self.pos.copy()
+        self.safe_facing = self.facing
+
+    def teleport_to_safe_position(self):
+        # restore the player's most recent safe position
+        self.pos = self.safe_pos.copy()
+        # reset all velocity and acceleration
+        self.vel = vec(0, 0)
+        self.acc = vec(0, 0)
+        # restore the player's previous facing direction
+        self.facing = self.safe_facing
+        self.dir = "none"
+        # synchronize all of the player's rectangles
+        self.hit_rect.center = self.pos
+        self.rect.center = self.hit_rect.center
+        self.damage_rect.center = self.hit_rect.center
+        # reset the player's jumping and grounded states
+        self.jumping = False
+        self.grounded = True
+        # reset the player's idle animation
+        self.current_frame = 0
+        self.animation_time = 0
+        self.idle_time = 0
+        self.idle_animating = False
+
+    def become_incomplete(self, spike):
+        # mark the player as incomplete
+        self.incomplete = True
+        self.health = 0
+        # stop all movement and reset temporary damage effects
+        self.vel = vec(0, 0)
+        self.acc = vec(0, 0)
+        self.impact_start = None
+        self.slowdown_until = 0
+        # reset movement and animation variables
+        self.dir = "none"
+        self.movement_pressed = False
+        self.jumping = False
+        self.current_frame = 0
+        # freeze the player in their default animation frame
+        if self.facing == "right":
+            self.image = self.right_frames[0]
+        else:
+            self.image = self.left_frames[0]
+        # remember the spike that caused the incomplete
+        self.game.last_exit_rect = spike.rect.copy()
+        # calculate and award the incomplete player's score
+        self.calculate_level_score()
+    
+    def check_spikes(self):
+        # prevent finished and incomplete players from being affected
+        if self.finished or self.incomplete:
+            return False
+        # check whether the player is touching any spikes
+        for spike in self.game.all_spikes:
+            if spike.touches_rect(self.damage_rect):
+                # restart the damage flash animation
+                self.damage_flash_start = self.game.active_time
+                # choose the particle color based on the player
+                if self.player_number == 1:
+                    color = PLAYER1_COLOR
+                else:
+                    color = PLAYER2_COLOR
+                # create particles at the player's collision position
+                for i in range(10):
+                    Particle(self.game, self.rect.centerx, self.rect.centery, color)
+                # only remove health if the player is vulnerable
+                if not self.is_slowed():
+                    self.health -= 1
+                    # mark the player as incomplete if no hearts remain
+                    if self.health <= 0:
+                        self.become_incomplete(spike)
+                        return True
+                    # begin the slowdown and immunity period
+                    self.slowdown_until = (self.game.active_time + SPIKE_SLOWDOWN_DURATION)
+                # begin the impact freeze before teleporting
+                self.impact_start = self.game.active_time
+                # stop all movement at the collision position
+                self.vel = vec(0, 0)
+                self.acc = vec(0, 0)
+                return True
+        # report that no spike collision occurred
+        return False
+
+    def update_impact(self):
+        # check how long the player has been frozen
+        elapsed = self.game.active_time - self.impact_start
+        # keep the player's timer running during the impact freeze
+        self.update_timer()
+        # teleport once the impact delay has ended
+        if elapsed >= SPIKE_IMPACT_DELAY:
+            self.teleport_to_safe_position()
+            self.impact_start = None
+        # update the player's appearance
+        self.animate()
+    
     def check_portal(self):
-        # only check for portal collisions if the player hasn't finished yet
-        if not self.finished:
-            hits = pg.sprite.spritecollide(self, self.game.all_portals, False, collide_hit_rect)
+        # only check portal collisions for active players
+        if not self.finished and not self.incomplete:
+            hits = pg.sprite.spritecollide(self, self.game.all_portals, False, collide_portal)
             # mark the player as finished if they reach the exit portal
             if hits:
                 self.finished = True
+                # clear any remaining spike damage effects
+                self.slowdown_until = 0
+                self.damage_flash_start = None
                 # remember which exit portal the player reached
                 self.game.last_exit_rect = hits[0].rect.copy()
                 # calculate and award the player's level score
                 self.calculate_level_score()
     
     def update(self):
+        # animate incomplete players without allowing movement
+        if self.incomplete:
+            self.animate_statue()
+            return
+        # handle the impact freeze before normal movement
+        if self.impact_start is not None:
+            self.update_impact()
+            return
         # reset acceleration and apply gravity
         self.acc = vec(0,PLAYER_GRAV)
         # check which keys are being pressed
@@ -346,8 +567,13 @@ class Player(Sprite):
         self.acc.y += self.vel.y * -0.12
         # update the player's velocity based on acceleration
         self.vel += self.acc
+        # determine the player's current maximum horizontal speed
+        max_speed = PLAYER_MAX_SPEED
+        # reduce maximum speed while slowed
+        if self.is_slowed():
+            max_speed *= SPIKE_SPEED_MULTIPLIER
         # limit horizontal speed without affecting vertical movement
-        self.vel.x = max(-PLAYER_MAX_SPEED, min(self.vel.x, PLAYER_MAX_SPEED))
+        self.vel.x = max(-max_speed, min(self.vel.x, max_speed))
         # stop very small velocities so the player doesn't keep drifting
         if abs(self.vel.x) < 0.1:
             self.vel.x = 0
@@ -366,21 +592,30 @@ class Player(Sprite):
         # reset jumping if the player is standing on the ground
         if self.grounded:
             self.jumping = False
-        # make the sprite's rect match its hit rect
+        # synchronize the player's sprite and damage hitbox
         self.rect.center = self.hit_rect.center
+        self.damage_rect.center = self.hit_rect.center
         # check whether the player has collected any coins
         self.collect_coins()
-        # check whether the player has reached the exit portal
-        self.check_portal()
-        # update the player's animation after movement and collisions
-        self.animate()
+        # check for spike collisions before checking portals
+        hit_spike = self.check_spikes()
+        # only check portals and save positions if no spike was hit
+        if not hit_spike:
+            self.check_portal()
+            self.save_safe_position()
+        # update the player's appearance after movement and collisions
+        if self.incomplete:
+            self.animate_statue()
+        else:
+            self.animate()
 
 # determine which normal and cracked textures a wall should use
 def get_wall_images(game, map_data, x, y):
     # check whether the wall has an exposed upper surface
     is_path = False
     if y > 0:
-        if map_data[y - 1][x] in ('.', 'C', 'P', 'E'):
+        tile_above = map_data[y - 1][x]
+        if tile_above in ('.', 'C', 'P', 'E') or tile_above in SPIKE_TYPES:
             is_path = True
     # randomly determine whether the wall should have moss
     mossy = randint(1, 100) <= MOSS_CHANCE
@@ -441,14 +676,14 @@ class HUDTile(Sprite):
 
 
 class Particle(Sprite):
-    def __init__(self, game, x, y):
+    def __init__(self, game, x, y, color=GOLD):
         # add the particle to the all sprites and all particles groups
         self.groups = game.all_sprites, game.all_particles
         Sprite.__init__(self, self.groups)
         self.game = game
-        # create a small gold square for the particle
+        # create a small colored square for the particle
         self.image = pg.Surface((TILESIZE//8, TILESIZE//8))
-        self.image.fill(GOLD)
+        self.image.fill(color)
         self.rect = self.image.get_rect()
         # set a random velocity + starting pos for the particle
         self.vel = vec(randint(-180,180),randint(-180,180))
@@ -544,6 +779,9 @@ class Portal(Sprite):
         self.y = y*TILESIZE
         self.rect.x = self.x
         self.rect.y = self.y
+        # create a smaller hitbox centered on the portal
+        self.hit_rect = PORTAL_HIT_RECT.copy()
+        self.hit_rect.center = self.rect.center
         print("portal initialized...")
 
     def load_images(self):
@@ -568,3 +806,49 @@ class Portal(Sprite):
     def update(self):
         # animate the portal
         self.animate()
+
+class Spike(Sprite):
+    def __init__(self, game, x, y, tile):
+        # add the spike to the appropriate sprite groups
+        self.groups = game.all_sprites, game.all_spikes
+        Sprite.__init__(self, self.groups)
+        self.game = game
+        # determine the spike's sprite and orientation
+        image_x, self.orientation = SPIKE_TYPES[tile]
+        # load the correct spike image
+        self.image = self.game.spike_sheet.get_image(image_x, 0, TILESIZE, TILESIZE)
+        # position the spike on its tile
+        self.rect = self.image.get_rect()
+        self.rect.x = x * TILESIZE
+        self.rect.y = y * TILESIZE
+        # create the spike's damage hitboxes
+        self.hit_rects = []
+        self.create_hitboxes()
+
+    def create_hitboxes(self):
+        # get the size of the spike hitboxes
+        depth = SPIKE_HITBOX_DEPTH
+        margin = SPIKE_HITBOX_MARGIN
+        length = TILESIZE - margin * 2
+        # get the position of the spike tile
+        x = self.rect.x
+        y = self.rect.y
+        # create the hitbox for bottom spikes
+        if "bottom" in self.orientation:
+            self.hit_rects.append(pg.Rect(x + margin, y + TILESIZE - depth, length, depth))
+        # create the hitbox for top spikes
+        if "top" in self.orientation:
+            self.hit_rects.append(pg.Rect(x + margin, y, length, depth))
+        # create the hitbox for left spikes
+        if "left" in self.orientation:
+            self.hit_rects.append(pg.Rect(x, y + margin, depth, length))
+        # create the hitbox for right spikes
+        if "right" in self.orientation:
+            self.hit_rects.append(pg.Rect(x + TILESIZE - depth, y + margin, depth, length))
+
+    def touches_rect(self, rect):
+        # check whether a rectangle overlaps any spike hitbox
+        for hit_rect in self.hit_rects:
+            if rect.colliderect(hit_rect):
+                return True
+        return False

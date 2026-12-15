@@ -122,11 +122,15 @@ class Game:
         # create paths to the game and images folders
         self.game_dir = path.dirname(__file__)
         self.img_dir = path.join(self.game_dir, 'images')
-        # load the four sprite sheets used in the game
+        # load the sprite sheets used in the game
         self.player_sheet = Spritesheet(path.join(self.img_dir, "player_sprite_sheet.png"))
         self.animation_sheet = Spritesheet(path.join(self.img_dir, "animation_sprite_sheet.png"))
         self.button_sheet = Spritesheet(path.join(self.img_dir, "HUD_buttons_sprite_sheet.png"))
         self.wall_sheet = Spritesheet(path.join(self.img_dir, "walls_sprite_sheet.png"))
+        self.spike_sheet = Spritesheet(path.join(self.img_dir, "spikes_sprite_sheet.png"))
+        self.heart_sheet = Spritesheet(path.join(self.img_dir, "hearts_sprite_sheet.png"))
+        # load and scale the heart images
+        self.load_heart_images()
         # use the HUD texture as the temporary menu background
         self.menu_tile = self.wall_sheet.get_image(0, 0, TILESIZE, TILESIZE)
         # load the images used for the pause and sound buttons
@@ -152,6 +156,23 @@ class Game:
         # keep track of the score at the beginning of each level
         self.level_start_score = 0
 
+    def load_heart_images(self):
+        # load the three heart images
+        red_heart = self.heart_sheet.get_image(0, 0, TILESIZE, TILESIZE)
+        green_heart = self.heart_sheet.get_image(32, 0, TILESIZE, TILESIZE)
+        empty_heart = self.heart_sheet.get_image(64, 0, TILESIZE, TILESIZE)
+        # store the heart images without their transparent padding
+        self.heart_images = []
+        for image in [red_heart, green_heart, empty_heart]:
+            cropped = image.subsurface(image.get_bounding_rect()).copy()
+            self.heart_images.append(cropped)
+        # scale the hearts for the single player HUD
+        self.single_heart_images = [pg.transform.scale(image, HEART_HUD_SIZE_SINGLE) for image in self.heart_images]
+        # scale the hearts for the multiplayer HUD
+        self.multi_heart_images = [pg.transform.scale(image, HEART_HUD_SIZE_MULTI) for image in self.heart_images]
+        # scale the hearts for the results screen
+        self.results_heart_images = [pg.transform.scale(image, HEART_RESULTS_SIZE) for image in self.heart_images]
+    
     def load_high_score(self, filename):
         # read the saved high score from the file
         try:
@@ -286,6 +307,7 @@ class Game:
         self.all_coins = pg.sprite.Group()
         self.all_particles = pg.sprite.Group()
         self.all_portals = pg.sprite.Group()
+        self.all_spikes = pg.sprite.Group()
         # go through each tile in the map and create the correct sprite
         for row, tiles in enumerate(self.map.data):
             for col, tile, in enumerate(tiles):
@@ -297,6 +319,8 @@ class Game:
                     Coin(self, col, row)
                 if tile == 'E':
                     Portal(self, col, row, True)
+                if tile in SPIKE_TYPES:
+                    Spike(self, col, row, tile)
         # reset player 2 before loading the level
         self.player2 = None
         # go through the map again and create the players
@@ -379,7 +403,7 @@ class Game:
         # check whether the completion transition is playing
         transition_playing = (self.game_state == "playing" and self.completion_start is not None)
         # check whether the score calculation is still being revealed
-        results_playing = (self.game_state == "level_complete" and self.get_results_stage() < 4)
+        results_playing = (self.game_state == "level_complete" and self.get_results_stage() < self.get_final_results_stage())
         # ignore enter outside the completion animations
         if not transition_playing and not results_playing:
             self.last_enter_press = None
@@ -502,7 +526,7 @@ class Game:
                 # check the buttons on the level completion screen
                 elif self.game_state == "level_complete":
                     # only allow the buttons to be clicked once they are visible
-                    if self.get_results_stage() >= 4:
+                    if self.get_results_stage() >= self.get_final_results_stage():
                         if self.continue_button.collidepoint(event.pos):
                             self.next_level()
                         elif self.complete_menu_button.collidepoint(event.pos):
@@ -565,6 +589,11 @@ class Game:
                 # add a dark wall to the menu background
                 elif tile == 'H':
                     self.menu_walls.append((self.menu_tile, position))
+                # add a decorative spike to the menu background
+                elif tile in SPIKE_TYPES:
+                    image_x, orientation = SPIKE_TYPES[tile]
+                    image = self.spike_sheet.get_image(image_x, 0, TILESIZE, TILESIZE)
+                    self.menu_walls.append((image, position))
                 # add an independently animated coin
                 elif tile == 'C':
                     duration = 1000 / COIN_ANIMATION_FPS
@@ -758,6 +787,21 @@ class Game:
         self.draw_button(self.yes_button, "YES")
         self.draw_button(self.no_button, "NO")
 
+    def has_incomplete_player(self):
+        # check whether player 1 is incomplete
+        if self.player.incomplete:
+            return True
+        # check whether player 2 is incomplete
+        if self.player_count == 2:
+            return self.player2.incomplete
+        return False
+
+    def get_final_results_stage(self):
+        # add an extra animation stage for incomplete penalties
+        if self.has_incomplete_player():
+            return 5
+        return 4
+    
     def get_results_stage(self):
         # wait before displaying the results
         if self.results_elapsed < RESULTS_INTRO_DELAY:
@@ -767,30 +811,70 @@ class Game:
         # determine which part of the results animation is visible
         stage = int(elapsed // RESULTS_ANIMATION_INTERVAL)
         # prevent the animation from advancing beyond its final stage
-        return min(stage, 4)
+        return min(stage, self.get_final_results_stage())
     
     def draw_level_results(self, player, total_score, x, player_color):
         # determine which part of the calculation should be visible
         stage = self.get_results_stage()
-        # display the player's completion time and coins
-        self.draw_text(f"TIME: {self.format_time(player.elapsed_time)}", 30, WHITE, x, 280)
-        self.draw_text(f"COINS: {player.coins:06d}", 30, WHITE, x, 325)
+        # check whether space is needed for incomplete penalties
+        has_penalty = self.has_incomplete_player()
+        # display the player's remaining hearts
+        self.draw_hearts(player, x, 255, self.results_heart_images)
+        # display the player's actual elapsed time
+        self.draw_text(f"TIME: {self.format_time(player.elapsed_time)}", 30, WHITE, x, 285)
+        # display the time penalty for incomplete players
+        if player.incomplete:
+            self.draw_text(f"TIME PENALTY: +{INCOMPLETE_TIME_PENALTY}s", 22, INCOMPLETE_COLOR, x, 320)
+        # position the calculation based on whether there is a penalty
+        if has_penalty:
+            coins_y = 350
+            base_y = 390
+            multiplier_y = 465
+            line_y = 610
+            earned_y = 625
+            total_y = 675
+        else:
+            coins_y = 325
+            base_y = 390
+            multiplier_y = 480
+            line_y = 570
+            earned_y = 585
+            total_y = 650
+        # display the player's collected coins
+        self.draw_text(f"COINS: {player.coins:06d}", 30, WHITE, x, coins_y)
         # reveal the base score calculated from the player's time
         if stage >= 1:
-            self.draw_text("TIME-BASED SCORE", 22, WHITE, x, 390)
-            self.draw_text(f"{player.base_score:.2f}", 40, WHITE, x, 420)
+            self.draw_text("TIME-BASED SCORE", 22, WHITE, x, base_y)
+            self.draw_text(f"{player.base_score:.2f}", 40, WHITE, x, base_y + 25)
         # reveal the coin multiplier
         if stage >= 2:
-            self.draw_text("COIN MULTIPLIER", 22, WHITE, x, 480)
-            self.draw_text(f"x {player.coin_multiplier:.2f}", 40, GOLD, x, 510)
+            self.draw_text("COIN MULTIPLIER", 22, WHITE, x, multiplier_y)
+            self.draw_text(f"x {player.coin_multiplier:.2f}", 40, GOLD, x, multiplier_y + 25)
+        # reveal the additional multiplier for incomplete players
+        if stage >= 3 and player.incomplete:
+            self.draw_text("INCOMPLETE PENALTY", 22, INCOMPLETE_COLOR, x, 540)
+            self.draw_text(f"x {1 - INCOMPLETE_SCORE_PENALTY:.2f}", 40, INCOMPLETE_COLOR, x, 565)
+        # determine when the earned score and total score should appear
+        earned_stage = self.get_final_results_stage() - 1
+        total_stage = self.get_final_results_stage()
         # reveal the multiplication line and level score
-        if stage >= 3:
-            pg.draw.line(self.screen, WHITE, (x - 125, 570), (x + 125, 570), 3)
-            self.draw_text(f"+{player.level_score:06d}", 42, GOLD, x, 585)
+        if stage >= earned_stage:
+            pg.draw.line(self.screen, WHITE, (x - 125, line_y), (x + 125, line_y), 3)
+            self.draw_text(f"+{player.level_score:06d}", 42, GOLD, x, earned_y)
         # reveal the player's cumulative score
-        if stage >= 4:
-            self.draw_text("TOTAL SCORE", 24, WHITE, x, 650)
-            self.draw_text(f"{total_score:06d}", 36, player_color, x, 680)
+        if stage >= total_stage:
+            self.draw_text("TOTAL SCORE", 24, WHITE, x, total_y)
+            self.draw_text(f"{total_score:06d}", 36, player_color, x, total_y + 30)
+
+    def draw_player_result_status(self, player, x):
+        # only display individual statuses when someone is incomplete
+        if not self.has_incomplete_player():
+            return
+        # distinguish incomplete players from finished players
+        if player.incomplete:
+            self.draw_text("INCOMPLETE", 24, INCOMPLETE_COLOR, x, 225)
+        else:
+            self.draw_text("FINISHED", 24, GOLD, x, 225)
     
     def draw_level_complete_screen(self):
         # draw the menu background
@@ -798,18 +882,35 @@ class Game:
         # wait before displaying the completion title and results
         if self.get_results_stage() == -1:
             return
-        # display which level was completed
-        self.draw_text(f"LEVEL {self.current_level + 1} COMPLETE!", 48, WHITE, WIDTH/2, 110)
+        # determine the title based on the level outcome
+        level_number = self.current_level + 1
+        if self.has_incomplete_player():
+            if self.player_count == 1:
+                title = f"LEVEL {level_number} INCOMPLETE!"
+            else:
+                title = f"LEVEL {level_number} RESULTS"
+        else:
+            title = f"LEVEL {level_number} COMPLETE!"
+        # display the results screen title
+        self.draw_text(title, 48, WHITE, WIDTH/2, 110)
         # display the single player results
         if self.player_count == 1:
             self.draw_level_results(self.player, self.score, WIDTH/2, WHITE)
         # display both players' results in multiplayer
         else:
+            # adjust player label positions if penalties are displayed
+            if self.has_incomplete_player():
+                label_y = 185
+            else:
+                label_y = 215
             # display player 2's results on the left
-            self.draw_text("PLAYER 2", 36, PLAYER2_COLOR, WIDTH/4, 215)
-            self.draw_level_results(self.player2, self.score2, WIDTH/4, PLAYER2_COLOR)
+            self.draw_text("PLAYER 2", 36, PLAYER2_COLOR, WIDTH/4, label_y)
+            self.draw_player_result_status(self.player2, WIDTH/4)
+            self.draw_level_results(
+                self.player2, self.score2, WIDTH/4, PLAYER2_COLOR)
             # display player 1's results on the right
-            self.draw_text("PLAYER 1", 36, PLAYER1_COLOR, WIDTH*3/4, 215)
+            self.draw_text("PLAYER 1", 36, PLAYER1_COLOR, WIDTH*3/4, label_y)
+            self.draw_player_result_status(self.player, WIDTH*3/4)
             self.draw_level_results(self.player, self.score, WIDTH*3/4, PLAYER1_COLOR)
         # position the buttons below the score calculations
         self.continue_button.y = 760
@@ -817,7 +918,7 @@ class Game:
         # only allow hover effects when no popup is open
         hover = self.game_state == "level_complete"
         # reveal the buttons once the score calculation is complete
-        if self.get_results_stage() >= 4:
+        if self.get_results_stage() >= self.get_final_results_stage():
             self.draw_button(self.continue_button, "CONTINUE", hover=hover)
             self.draw_button(self.complete_menu_button, "MAIN MENU", hover=hover)
 
@@ -883,7 +984,7 @@ class Game:
     def open_completion_screen(self, skip_animation=False):
         # determine whether the score animation should be skipped
         if skip_animation:
-            self.results_elapsed = RESULTS_INTRO_DELAY + RESULTS_ANIMATION_INTERVAL * 4
+            self.results_elapsed = (RESULTS_INTRO_DELAY + RESULTS_ANIMATION_INTERVAL * self.get_final_results_stage())
         else:
             self.results_elapsed = 0
         # reset the completion transition
@@ -901,10 +1002,12 @@ class Game:
             self.active_time += self.animation_dt
             # update all sprites, including both players
             self.all_sprites.update()
-            # check whether all active players have finished the level
-            level_finished = self.player.finished
+            # check whether player 1 is finished or incomplete
+            level_finished = self.player.finished or self.player.incomplete
+            # check whether both players are finished or incomplete
             if self.player_count == 2:
-                level_finished = self.player.finished and self.player2.finished
+                player2_done = self.player2.finished or self.player2.incomplete
+                level_finished = level_finished and player2_done
             # begin the completion transition once everyone has finished
             if level_finished:
                 if self.completion_start is None:
@@ -920,7 +1023,11 @@ class Game:
                     self.open_completion_screen()
         # advance the score calculation animation
         elif self.game_state == "level_complete":
-            duration = RESULTS_INTRO_DELAY + RESULTS_ANIMATION_INTERVAL * 4
+            duration = (
+                RESULTS_INTRO_DELAY
+                + RESULTS_ANIMATION_INTERVAL * self.get_final_results_stage()
+            )
+
             if self.results_elapsed < duration:
                 self.results_elapsed += self.dt * 1000
                 self.results_elapsed = min(self.results_elapsed, duration)
@@ -949,6 +1056,9 @@ class Game:
         return f"{minutes:02d}:{seconds:02d}.{hundredths:02d}"
 
     def get_timer_color(self, player):
+        # keep the timer muted orange if the player is incomplete
+        if player.incomplete:
+            return INCOMPLETE_COLOR
         # keep the timer gold after the player finishes
         if player.finished:
             return GOLD
@@ -956,24 +1066,53 @@ class Game:
         return self.get_flash_color(player.timer_flash_start, WHITE, TIMER_FLASH_COLOR)
 
     def get_coin_color(self, player):
+        # keep the coin count muted orange if the player is incomplete
+        if player.incomplete:
+            return INCOMPLETE_COLOR
         # keep the coin count gold after the player finishes
         if player.finished:
             return GOLD
         # flash gold when the player reaches a coin milestone
         return self.get_flash_color(player.coin_flash_start, WHITE, GOLD)
 
+    def draw_hearts(self, player, x, y, images):
+        # get the dimensions of each heart
+        heart_width = images[0].get_width()
+        # calculate the total width of the heart display
+        total_width = (PLAYER_MAX_HEALTH * heart_width + (PLAYER_MAX_HEALTH - 1) * HEART_SPACING)
+        # center the heart display horizontally
+        start_x = x - total_width / 2
+        # select the full heart color based on the player
+        if player.player_number == 1:
+            full_heart = images[0]
+        else:
+            full_heart = images[1]
+        empty_heart = images[2]
+        # draw the full and empty hearts
+        for i in range(PLAYER_MAX_HEALTH):
+            if i < player.health:
+                image = full_heart
+            else:
+                image = empty_heart
+            heart_x = start_x + i * (heart_width + HEART_SPACING)
+            self.screen.blit(image, (int(heart_x), y))
+    
     def draw_player_hud(self, player, x, player_color):
         # determine the timer and coin colors
         timer_color = self.get_timer_color(player)
         coin_color = self.get_coin_color(player)
-        # display whether the player has finished
-        if player.finished:
-            self.draw_text(f"P{player.player_number} FINISHED!", 21, player_color, x, 5)
+        # display the player's current completion status
+        if player.incomplete:
+            self.draw_text(f"P{player.player_number} INCOMPLETE!", 21, player_color, x, 3)
+        elif player.finished:
+            self.draw_text(f"P{player.player_number} FINISHED!", 21, player_color, x, 3)
         else:
-            self.draw_text(f"PLAYER {player.player_number}", 21, player_color, x, 5)
+            self.draw_text(f"PLAYER {player.player_number}", 21, player_color, x, 3)
         # display the player's timer and coin count
-        self.draw_text(self.format_time(player.elapsed_time), 28, timer_color, x, 30)
-        self.draw_text(f"COINS: {player.coins:06d}", 21, coin_color, x, 65)
+        self.draw_text(self.format_time(player.elapsed_time), 28, timer_color, x, 23)
+        self.draw_text(f"COINS: {player.coins:06d}", 21, coin_color, x, 50)
+        # display the player's remaining hearts
+        self.draw_hearts(player, x, 73, self.multi_heart_images)
 
     def draw_hud(self):
         # draw the pause and sound buttons
@@ -988,8 +1127,10 @@ class Game:
             self.draw_text("HIGH SCORE", 22, WHITE, 175, 15)
             self.draw_text(f"{self.get_high_score():06d}", 30, WHITE, 175, 44)
             # display the level number and timer in the middle
-            self.draw_text(f"LEVEL: {self.current_level + 1}", 24, WHITE, WIDTH/2, 12)
-            self.draw_text(self.format_time(self.player.elapsed_time), 32, timer_color, WIDTH/2, 42)
+            self.draw_text(f"LEVEL: {self.current_level + 1}", 24, WHITE, WIDTH/2, 4)
+            self.draw_text(self.format_time(self.player.elapsed_time), 32, timer_color, WIDTH/2, 29)
+            # display the player's remaining hearts
+            self.draw_hearts(self.player, WIDTH/2, 67, self.single_heart_images)
             # display the coin count on the right
             self.draw_text("COINS", 22, WHITE, 625, 15)
             self.draw_text(f"{self.player.coins:06d}", 30, coin_color, 625, 44)
@@ -1003,6 +1144,52 @@ class Game:
             # display player 1 on the right
             self.draw_player_hud(self.player, 625, PLAYER1_COLOR)
 
+    def get_iris_target(self):
+        # determine the target tile's row and column
+        target_col = self.last_exit_rect.x // TILESIZE
+        target_row = self.last_exit_rect.y // TILESIZE
+        # get the dimensions of the level
+        rows = len(self.map.data)
+        cols = len(self.map.data[0])
+        # keep track of the best possible opening
+        best_position = None
+        best_score = None
+        # check all four openings containing the target tile
+        for row in (target_row, target_row - 1):
+            for col in (target_col, target_col - 1):
+                # skip openings outside the level
+                if row < 0 or col < 0:
+                    continue
+                if row + 1 >= rows or col + 1 >= cols:
+                    continue
+                # count unwanted tiles inside the opening
+                boundary_walls = 0
+                interior_walls = 0
+                # check each of the four tiles
+                for y in range(row, row + 2):
+                    for x in range(col, col + 2):
+                        tile = self.map.data[y][x]
+                        # check whether the tile is on the level boundary
+                        on_edge = (x == 0 or x == cols - 1 or y == 0 or y == rows - 1)
+                        # prioritize avoiding boundary walls and HUD tiles
+                        if tile == 'H' or (tile == '1' and on_edge):
+                            boundary_walls += 1
+                        # count interior wall tiles separately
+                        elif tile == '1':
+                            interior_walls += 1
+                # compare the opening with the current best option
+                score = (boundary_walls, interior_walls)
+                if best_score is None or score < best_score:
+                    best_score = score
+                    best_position = (col * TILESIZE, row * TILESIZE)
+        # return the best opening
+        if best_position is not None:
+            return best_position
+        # use the original positioning if no valid opening exists
+        target_x = max(0, min(self.last_exit_rect.x, WIDTH - TILESIZE * 2))
+        target_y = max(0, min(self.last_exit_rect.y, HEIGHT - TILESIZE * 2))
+        return target_x, target_y
+    
     def draw_completion_transition(self):
         # do not draw the transition before everyone has finished
         if self.completion_start is None:
@@ -1019,12 +1206,8 @@ class Game:
         progress = 1 - (1 - progress) ** 2
         # determine the size of the final 2x2 tile opening
         opening_size = TILESIZE * 2
-        # find the position of the portal's tile
-        target_x = self.last_exit_rect.x
-        target_y = self.last_exit_rect.y
-        # prevent the final opening from extending outside the screen
-        target_x = max(0, min(target_x, WIDTH - opening_size))
-        target_y = max(0, min(target_y, HEIGHT - opening_size))
+        # find the best opening around the portal or fatal spike
+        target_x, target_y = self.get_iris_target()
         # calculate the four edges of the shrinking opening
         left = int(target_x * progress)
         top = int(target_y * progress)
@@ -1054,10 +1237,32 @@ class Game:
             self.screen.blit(gameplay_screen, (0, 0))
             self.screen.blit(menu_screen, (0, 0))
     
+    def draw_hitboxes(self):
+        # display the player's physical and damage hitboxes
+        players = [self.player]
+        if self.player_count == 2:
+            players.append(self.player2)
+        for player in players:
+            pg.draw.rect(self.screen, CYAN, player.hit_rect, 1)
+            pg.draw.rect(self.screen, RED, player.damage_rect, 1)
+        # display the spike damage hitboxes
+        for spike in self.all_spikes:
+            for hit_rect in spike.hit_rects:
+                pg.draw.rect(self.screen, RED, hit_rect, 1)
+        # display the exit portal hitboxes
+        for portal in self.all_portals:
+            pg.draw.rect(self.screen, PURPLE, portal.hit_rect, 1)
+        # display the coin collection rectangles
+        for coin in self.all_coins:
+            pg.draw.rect(self.screen, GOLD, coin.rect, 1)
+    
     def draw_game(self):
         # draw the background and all sprites
         self.screen.fill(BGCOLOR)
         self.all_sprites.draw(self.screen)
+        # display the hitboxes when debugging is enabled
+        if SHOW_HITBOXES:
+            self.draw_hitboxes()
         # draw the HUD on top of the sprites
         self.draw_hud()
         # draw the level completion transition over the game
