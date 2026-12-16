@@ -10,6 +10,8 @@ from utils import *
 from os import path
 # import randint from random so we can use it in our code here
 from random import randint
+# import the ceiling function to calculate movement substeps
+from math import ceil
 # create a shortcut for pygame's vector class we can use it in our code here
 vec = pg.math.Vector2
 
@@ -22,54 +24,49 @@ def collide_portal(player, portal):
     return player.hit_rect.colliderect(portal.hit_rect)
 
 def collide_with_walls(sprite, group, dir):
-    # keep track of whether the sprite has landed on a wall
-    landed = False
-    # check for x collision
+    # check whether the sprite is overlapping any walls
+    hits = pg.sprite.spritecollide(sprite, group, False, collide_hit_rect)
+    # no collision occurred
+    if not hits:
+        return
+    # resolve horizontal collisions
     if dir == 'x':
-        # checking to see if we've collided with hitrects
-        hits = pg.sprite.spritecollide(sprite, group, False, collide_hit_rect)
-        if hits:
-            # check if the player is running into the side of a wall
-            if isinstance(sprite, Player):
-                if ((sprite.vel.x >0 and hits[0].rect.centerx > sprite.hit_rect.centerx)
-                    or (sprite.vel.x < 0 and hits[0].rect.centerx < sprite.hit_rect.centerx)):
-                    sprite.collide_with_stuff(hits[0])
-            # check to see if we're to the left of the wall
-            if hits[0].rect.centerx > sprite.hit_rect.centerx:
-                # reposition the player sprite to the left side of the wall
-                sprite.pos.x = hits[0].rect.left - sprite.hit_rect.width / 2
-            # check to see if we're to the right of the wall
-            if hits[0].rect.centerx < sprite.hit_rect.centerx:
-                # reposition the player sprite to the right side of the wall
-                sprite.pos.x = hits[0].rect.right + sprite.hit_rect.width / 2
-            sprite.vel.x = 0
-            sprite.hit_rect.centerx = sprite.pos.x
-    # check for y collision
-    if dir == 'y':
-        # checking to see if we've collided with hitrects
-        hits = pg.sprite.spritecollide(sprite, group, False, collide_hit_rect)
-        if hits:
-            # check to see if we're above the wall
-            if hits[0].rect.centery > sprite.hit_rect.centery:
-                # check to see if the sprite is landing
-                if sprite.vel.y > 0:
-                    landed = True
-                    # crack the wall only if the player landed after jumping
-                    if isinstance(sprite, Player) and sprite.jumping:
-                        sprite.collide_with_stuff(hits[0])
-                # reposition the player sprite to the top of the wall
-                sprite.pos.y = hits[0].rect.top - sprite.hit_rect.height / 2
-            # check to see if we're below the wall
-            if hits[0].rect.centery < sprite.hit_rect.centery:
-                # crack the wall if the player jumps into it from below
-                if isinstance(sprite, Player) and sprite.vel.y < 0:
-                    sprite.collide_with_stuff(hits[0])
-                # reposition the player sprite to the bottom of the wall
-                sprite.pos.y = hits[0].rect.bottom + sprite.hit_rect.height / 2
-            sprite.vel.y = 0
-            sprite.hit_rect.centery = sprite.pos.y
-    # return whether the sprite has landed on a wall
-    return landed
+        # moving right
+        if sprite.vel.x > 0:
+            wall = min(hits, key=lambda wall: wall.rect.left)
+            sprite.hit_rect.right = wall.rect.left
+        # moving left
+        elif sprite.vel.x < 0:
+            wall = max(hits, key=lambda wall: wall.rect.right)
+            sprite.hit_rect.left = wall.rect.right
+        else:
+            return
+        # crack the wall when the player runs into it
+        sprite.collide_with_stuff(wall)
+        # synchronize the position and stop horizontal movement
+        sprite.pos.x = sprite.hit_rect.centerx
+        sprite.vel.x = 0
+    # resolve vertical collisions
+    elif dir == 'y':
+        # falling onto a wall
+        if sprite.vel.y > 0:
+            wall = min(hits, key=lambda wall: wall.rect.top)
+            sprite.hit_rect.bottom = wall.rect.top
+            # crack the wall when landing after a jump
+            if sprite.jumping:
+                sprite.collide_with_stuff(wall)
+            sprite.jumping = False
+        # jumping into a ceiling
+        elif sprite.vel.y < 0:
+            wall = max(hits, key=lambda wall: wall.rect.bottom)
+            sprite.hit_rect.top = wall.rect.bottom
+            # crack the wall when hitting it from below
+            sprite.collide_with_stuff(wall)
+        else:
+            return
+        # synchronize the position and stop vertical movement
+        sprite.pos.y = sprite.hit_rect.centery
+        sprite.vel.y = 0
 
 class Player(Sprite):
     def __init__(self, game, x, y, player_number=1):
@@ -140,6 +137,9 @@ class Player(Sprite):
         self.jumping = False
         # keep track of whether the jump key is being held
         self.jump_key_held = False
+        # keep track of the jump forgiveness windows
+        self.coyote_until = None
+        self.jump_buffer_until = None
         print("player initialized...")
 
     def update_timer(self):
@@ -185,27 +185,68 @@ class Player(Sprite):
             jump_pressed = keys[pg.K_w]
         # check whether any movement key is being held
         self.movement_pressed = left_pressed or right_pressed or jump_pressed
-        # move the player left/right and update the facing direction
-        if left_pressed:
+        # determine movement direction and update the player's facing
+        if left_pressed and not right_pressed:
             self.dir = "left"
             self.facing = "left"
-            self.acc.x = -PLAYER_ACC
-        if right_pressed:
+        elif right_pressed and not left_pressed:
             self.dir = "right"
             self.facing = "right"
-            self.acc.x = PLAYER_ACC
-        # only jump when the key is first pressed
+        # remember new jump inputs for a short period
         if jump_pressed and not self.jump_key_held:
-            self.jump()
+            self.jump_buffer_until = self.game.active_time + JUMP_BUFFER_TIME
         # keep track of whether the jump key is still being held
         self.jump_key_held = jump_pressed
-        # reduce horizontal acceleration in air
-        if self.jumping:
-            self.acc.x *= 0.7071
-        # reduce horizontal acceleration while slowed
-        if self.is_slowed():
-            self.acc.x *= SPIKE_ACC_MULTIPLIER
 
+    def update_horizontal_movement(self):
+        # choose movement settings based on whether the player is grounded
+        if self.grounded:
+            acceleration = PLAYER_GROUND_ACC
+            braking = PLAYER_GROUND_BRAKE
+            reversal = PLAYER_GROUND_REVERSE
+        else:
+            acceleration = PLAYER_AIR_ACC
+            braking = PLAYER_AIR_BRAKE
+            reversal = PLAYER_AIR_REVERSE
+        # determine the player's maximum horizontal speed
+        max_speed = PLAYER_MAX_SPEED
+        # reduce acceleration and maximum speed while slowed
+        if self.is_slowed():
+            acceleration *= SPIKE_ACC_MULTIPLIER
+            max_speed *= SPIKE_SPEED_MULTIPLIER
+        # accelerate or reverse toward the left
+        if self.dir == "left":
+            if self.vel.x > 0:
+                self.vel.x = max(0, self.vel.x - reversal)
+            else:
+                self.vel.x -= acceleration
+        # accelerate or reverse toward the right
+        elif self.dir == "right":
+            if self.vel.x < 0:
+                self.vel.x = min(0, self.vel.x + reversal)
+            else:
+                self.vel.x += acceleration
+        # gradually stop when neither direction is pressed
+        else:
+            if self.vel.x > 0:
+                self.vel.x = max(0, self.vel.x - braking)
+            elif self.vel.x < 0:
+                self.vel.x = min(0, self.vel.x + braking)
+        # limit horizontal velocity to the current maximum speed
+        self.vel.x = max(-max_speed, min(self.vel.x, max_speed))
+    
+    def update_vertical_movement(self):
+        # apply weaker gravity while the player is rising
+        if self.vel.y < 0:
+            self.acc.y = PLAYER_GRAV
+        # apply stronger gravity while the player is falling
+        else:
+            self.acc.y = PLAYER_FALL_GRAV
+        # update the player's vertical velocity
+        self.vel.y += self.acc.y
+        # prevent the player from falling too quickly
+        self.vel.y = min(self.vel.y, PLAYER_MAX_FALL_SPEED)
+    
     def collide_with_stuff(self, wall):
         # change the wall's image if it has not already been hit
         if not wall.hit:
@@ -214,22 +255,29 @@ class Player(Sprite):
             self.game.collide_snd.play()
 
     def jump(self):
-        # check if player is standing on top of a wall
-        for wall in self.game.all_walls:
-            # check if player is horizontally above the wall
-            if (self.hit_rect.right > wall.rect.left and
-                self.hit_rect.left < wall.rect.right):
-                # check if player's feet are touching wall's top
-                distance = wall.rect.top - self.hit_rect.bottom
-                if -1 <= distance <= 3 and not self.jumping:
-                    # jump and play the sound
-                    self.game.jump_sound.play()
-                    self.jumping = True
-                    #reduce sideways velocity when starting a jump
-                    self.vel.x *= 0.7071
-                    self.vel.y = -PLAYER_JUMP
-                    break
+        # check whether coyote time is still available
+        can_coyote_jump = (self.coyote_until is not None and self.game.active_time <= self.coyote_until)
+        # only allow jumping from the ground or during coyote time
+        if self.grounded or can_coyote_jump:
+            self.game.jump_sound.play()
+            self.jumping = True
+            self.grounded = False
+            self.vel.y = -PLAYER_JUMP
+            # consume both jump forgiveness windows
+            self.coyote_until = None
+            self.jump_buffer_until = None
 
+    def check_buffered_jump(self):
+        # check whether a jump input has been buffered
+        if self.jump_buffer_until is None:
+            return
+        # discard the jump input if the buffer has expired
+        if self.game.active_time > self.jump_buffer_until:
+            self.jump_buffer_until = None
+            return
+        # attempt to perform the buffered jump
+        self.jump()
+    
     # not using is_jumping() bc it could mistakenly reset jump state from side collisions
     def is_jumping(self):
         # check to see if player is falling
@@ -450,6 +498,9 @@ class Player(Sprite):
         # reset the player's jumping and grounded states
         self.jumping = False
         self.grounded = True
+        # clear jump forgiveness windows after teleporting
+        self.coyote_until = None
+        self.jump_buffer_until = None
         # reset the player's idle animation
         self.current_frame = 0
         self.animation_time = 0
@@ -520,6 +571,14 @@ class Player(Sprite):
         elapsed = self.game.active_time - self.impact_start
         # keep the player's timer running during the impact freeze
         self.update_timer()
+        # track held jump keys without buffering new jump inputs
+        keys = pg.key.get_pressed()
+        if self.game.player_count == 1:
+            self.jump_key_held = keys[pg.K_UP] or keys[pg.K_w]
+        elif self.player_number == 1:
+            self.jump_key_held = keys[pg.K_UP]
+        else:
+            self.jump_key_held = keys[pg.K_w]
         # teleport once the impact delay has ended
         if elapsed >= SPIKE_IMPACT_DELAY:
             self.teleport_to_safe_position()
@@ -542,6 +601,52 @@ class Player(Sprite):
                 # calculate and award the player's level score
                 self.calculate_level_score()
     
+    def check_grounded(self):
+        # prevent rising players from being considered grounded
+        if self.vel.y < 0:
+            return False
+        # check for a wall directly underneath the player
+        ground_rect = self.hit_rect.move(0, 1)
+        for wall in self.game.all_walls:
+            if ground_rect.colliderect(wall.rect):
+                if self.hit_rect.bottom <= wall.rect.top:
+                    return True
+        return False
+    
+    def move_with_collisions(self):
+        # determine how many movement substeps are required
+        distance = max(abs(self.vel.x), abs(self.vel.y))
+        steps = max(1, ceil(distance / MAX_COLLISION_STEP))
+        # calculate the movement for each substep
+        step_x = self.vel.x / steps
+        step_y = self.vel.y / steps
+        # divide the player's movement into smaller steps
+        for i in range(steps):
+            # move horizontally if no wall has stopped the player
+            if self.vel.x != 0:
+                self.pos.x += step_x
+                self.hit_rect.centerx = self.pos.x
+                # resolve horizontal wall collisions
+                collide_with_walls(self, self.game.all_walls, 'x')
+            # move vertically if no wall has stopped the player
+            if self.vel.y != 0:
+                self.pos.y += step_y
+                self.hit_rect.centery = self.pos.y
+                # resolve vertical wall collisions
+                collide_with_walls(self, self.game.all_walls, 'y')
+            # synchronize the player's sprite and damage hitbox
+            self.rect.center = self.hit_rect.center
+            self.damage_rect.center = self.hit_rect.center
+            # collect coins before checking for hazards
+            self.collect_coins()
+            # stop all remaining movement if a spike is hit
+            if self.check_spikes():
+                return True
+            # check whether the player has reached an exit
+            self.check_portal()
+        # report that no spike collision occurred
+        return False
+    
     def update(self):
         # animate incomplete players without allowing movement
         if self.incomplete:
@@ -551,58 +656,37 @@ class Player(Sprite):
         if self.impact_start is not None:
             self.update_impact()
             return
-        # reset acceleration and apply gravity
-        self.acc = vec(0,PLAYER_GRAV)
+        # reset acceleration before updating movement
+        self.acc = vec(0, 0)
+        # determine whether the player is currently grounded
+        self.grounded = self.check_grounded()
+        # refresh coyote time while standing on a platform
+        if self.grounded:
+            self.coyote_until = self.game.active_time + COYOTE_TIME
         # check which keys are being pressed
         self.get_keys()
         # update the player's individual timer
         self.update_timer()
-        # apply stronger ground friction for quick stops and
-        # weaker air friction to preserve momentum during jumps
-        if self.jumping:
-            self.acc.x += self.vel.x * -0.04
-        else:
-            self.acc.x += self.vel.x * PLAYER_FRIC
-        # apply separate vertical friction so changing ground friction doesn't affect jump height
-        self.acc.y += self.vel.y * -0.12
-        # update the player's velocity based on acceleration
-        self.vel += self.acc
-        # determine the player's current maximum horizontal speed
-        max_speed = PLAYER_MAX_SPEED
-        # reduce maximum speed while slowed
-        if self.is_slowed():
-            max_speed *= SPIKE_SPEED_MULTIPLIER
-        # limit horizontal speed without affecting vertical movement
-        self.vel.x = max(-max_speed, min(self.vel.x, max_speed))
-        # stop very small velocities so the player doesn't keep drifting
-        if abs(self.vel.x) < 0.1:
-            self.vel.x = 0
-        if abs(self.vel.y) < 0.1:
-            self.vel.y = 0
-        # update the player's position based on velocity and acceleration
-        self.rect.center = self.pos
-        self.pos += self.vel
-        # check for collisions in the x direction
-        self.hit_rect.centerx = self.pos.x
-        collide_with_walls(self, self.game.all_walls, 'x')
-        # check for collisions in the y direction
-        self.hit_rect.centery = self.pos.y
-        # check whether the player has landed on a wall
-        self.grounded = collide_with_walls(self, self.game.all_walls, 'y')
-        # reset jumping if the player is standing on the ground
+        # attempt to perform any buffered jump
+        self.check_buffered_jump()
+        # update horizontal movement based on input and grounded status
+        self.update_horizontal_movement()
+        # update vertical movement based on gravity
+        self.update_vertical_movement()
+        # move the player and check for collisions in smaller steps
+        hit_spike = self.move_with_collisions()
+        # check whether the player is standing on a wall
+        self.grounded = self.check_grounded()
+        # reset jumping if the player has landed
         if self.grounded:
             self.jumping = False
-        # synchronize the player's sprite and damage hitbox
-        self.rect.center = self.hit_rect.center
-        self.damage_rect.center = self.hit_rect.center
-        # check whether the player has collected any coins
-        self.collect_coins()
-        # check for spike collisions before checking portals
-        hit_spike = self.check_spikes()
-        # only check portals and save positions if no spike was hit
+        # only update safe positions and buffered jumps if no spike was hit
         if not hit_spike:
-            self.check_portal()
             self.save_safe_position()
+            # refresh coyote time and perform buffered jumps upon landing
+            if self.grounded:
+                self.coyote_until = self.game.active_time + COYOTE_TIME
+                self.check_buffered_jump()
         # update the player's appearance after movement and collisions
         if self.incomplete:
             self.animate_statue()

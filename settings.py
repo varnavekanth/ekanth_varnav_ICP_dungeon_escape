@@ -42,13 +42,31 @@ PLAYER1_COLOR = (210, 70, 70)
 PLAYER2_COLOR = (50, 155, 80)
 
 # player settings
-PLAYER_SPEED = 30
-PLAYER_ACC = 2
-PLAYER_GRAV = 4
-PLAYER_FRIC = -0.25
+PLAYER_GRAV = 2.3
+PLAYER_FALL_GRAV = 3
 PLAYER_HIT_RECT = pg.Rect(0,0, TILESIZE-5, TILESIZE-5)
-PLAYER_JUMP = 50
-PLAYER_MAX_SPEED = 10
+PLAYER_JUMP = 24
+PLAYER_MAX_SPEED = 8
+
+# maximum downward velocity
+PLAYER_MAX_FALL_SPEED = 32
+
+# jump forgiveness settings (in milliseconds)
+COYOTE_TIME = 100
+JUMP_BUFFER_TIME = 100
+
+# ground movement settings
+PLAYER_GROUND_ACC = 2
+PLAYER_GROUND_BRAKE = 3
+PLAYER_GROUND_REVERSE = 4
+
+# air movement settings
+PLAYER_AIR_ACC = 1.2
+PLAYER_AIR_BRAKE = 0.6
+PLAYER_AIR_REVERSE = 2
+
+# maximum movement along either axis before checking collisions
+MAX_COLLISION_STEP = 4
 
 # additional collision hitboxes
 PLAYER_DAMAGE_RECT = pg.Rect(0, 0, 25, 25)
