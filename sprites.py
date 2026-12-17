@@ -137,6 +137,8 @@ class Player(Sprite):
         self.grounded = False
         # keep track of how many coins the player collects
         self.coins = 0
+        # count the jumps performed during this attempt
+        self.jumps = 0
         # set the jumping status detector to false
         self.jumping = False
         # keep track of whether the jump key is being held
@@ -264,6 +266,9 @@ class Player(Sprite):
         # only allow jumping from the ground or during coyote time
         if self.grounded or can_coyote_jump:
             self.game.jump_sound.play()
+            # only count jumps before the player has finished the level
+            if not self.finished and not self.incomplete:
+                self.jumps += 1
             self.jumping = True
             self.grounded = False
             self.vel.y = -PLAYER_JUMP

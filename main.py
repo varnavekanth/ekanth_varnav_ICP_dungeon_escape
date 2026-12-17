@@ -83,10 +83,12 @@ class Game:
         # creates rectangles for the menu buttons
         self.play_button = pg.Rect(WIDTH/2 - 150, 440, 300, 80)
         self.levels_button = pg.Rect(WIDTH/2 - 150, 550, 300, 80)
+        self.how_to_play_button = pg.Rect(WIDTH/2 - 150, 660, 300, 80)
         self.back_button = pg.Rect(WIDTH/2 - 150, 660, 300, 80)
-        self.continue_button = pg.Rect(WIDTH/2 - 150, 440, 300, 80)
+        self.continue_button = pg.Rect(WIDTH/2 - 150, 760, 300, 64)
+        self.replay_button = pg.Rect(WIDTH/2 - 150, 840, 300, 64)
         # create the menu button for the level completion screen
-        self.complete_menu_button = pg.Rect(WIDTH/2 - 150, 550, 300, 80)
+        self.complete_menu_button = pg.Rect(WIDTH/2 - 150, 920, 300, 64)
         # keep track of which level the player selected
         self.selected_level = 0
         # create the buttons for the level selector
@@ -98,6 +100,9 @@ class Game:
         self.levels_back_button = pg.Rect(WIDTH/2 - 150, 820, 300, 80)
         # create the rectangle for confirmation popups
         self.confirm_panel = pg.Rect(80, 332, 640, 360)
+        # create the how to play popup and close button
+        self.how_to_play_panel = pg.Rect(50, 112, 700, 800)
+        self.how_to_play_close_button = pg.Rect(WIDTH/2 - 100, 805, 200, 70)
         # create the buttons used in the confirmation popups
         self.yes_button = pg.Rect(180, 580, 200, 70)
         self.no_button = pg.Rect(420, 580, 200, 70)
@@ -155,6 +160,8 @@ class Game:
         self.high_score_multi = self.load_high_score(self.multi_save_file)
         # keep track of the score at the beginning of each level
         self.level_start_score = 0
+        # initialize the run statistics
+        self.reset_run_statistics()
 
     def load_heart_images(self):
         # load the three heart images
@@ -235,7 +242,51 @@ class Game:
         # display the player selection popup
         self.game_state = "select_players"
 
+    def reset_run_statistics(self):
+        # reset shared statistics for the new run
+        self.levels_played = 0
+        self.hazard_levels_played = 0
+        self.level_resets = 0
+        self.total_playtime = 0
+        # keep separate statistics for each player
+        self.run_stats = {
+            number: {
+                "time": 0,
+                "coins": 0,
+                "incomplete": 0,
+                "hearts_lost": 0,
+                "flawless": 0,
+                "jumps": 0
+            }
+            for number in (1, 2)
+        }
+
+    def record_level_statistics(self):
+        # only record the attempt the players choose to continue from
+        self.levels_played += 1
+        has_spikes = len(self.all_spikes) > 0
+        if has_spikes:
+            self.hazard_levels_played += 1
+        # retrieve the players currently in the game
+        players = [self.player]
+        if self.player_count == 2:
+            players.append(self.player2)
+        # record each player's statistics
+        for player in players:
+            stats = self.run_stats[player.player_number]
+            stats["time"] += player.elapsed_time
+            stats["coins"] += player.coins
+            stats["hearts_lost"] += PLAYER_MAX_HEALTH - player.health
+            stats["jumps"] += player.jumps
+            # count incomplete or flawless results
+            if player.incomplete:
+                stats["incomplete"] += 1
+            elif has_spikes and player.finished and player.health == PLAYER_MAX_HEALTH:
+                stats["flawless"] += 1
+    
     def start_game(self, level=0, player_count=1):
+        # reset all statistics for the new run
+        self.reset_run_statistics()
         # reset both players' scores
         self.score = 0
         self.score2 = 0
@@ -248,6 +299,8 @@ class Game:
         self.game_state = "playing"
 
     def restart_level(self):
+        # count the discarded level attempt
+        self.level_resets += 1
         # save any new high score before resetting the scores
         self.save_high_score()
         # remove the points both players earned during the current level
@@ -283,6 +336,7 @@ class Game:
         self.score2 = 0
         self.level_start_score = 0
         self.level_start_score2 = 0
+        self.reset_run_statistics()
         # reset the game's status
         self.current_level = 0
         self.player_count = 1
@@ -342,6 +396,8 @@ class Game:
         self.clock.tick()
 
     def next_level(self):
+        # record the accepted level results
+        self.record_level_statistics()
         # check if there is another level to load
         if self.current_level < len(self.levels) - 1:
             self.current_level += 1
@@ -376,7 +432,7 @@ class Game:
             # check whether a non-gameplay menu is being displayed
             if self.game_state in (
                 "start", "levels", "select_players", "confirm_level",
-                "missing_level", "level_complete", "game_over"
+                "missing_level", "how_to_play", "level_complete", "game_over"
             ):
                 self.menu_animation_time += self.dt * 1000
             # animate the menu background during the completion crossfade
@@ -397,6 +453,9 @@ class Game:
         if self.game_state == "select_players": self.game_state = self.mode_origin
         # return to the level selector
         elif self.game_state == "confirm_level" or self.game_state == "missing_level": self.game_state = "levels"
+        # return to the start screen
+        elif self.game_state == "how_to_play":
+            self.game_state = "start"
         # resume gameplay
         elif self.game_state == "paused": self.game_state = "playing"
         # return to the screen that opened the menu confirmation
@@ -471,6 +530,12 @@ class Game:
                         self.open_player_selection(0)
                     elif self.levels_button.collidepoint(event.pos):
                         self.game_state = "levels"
+                    elif self.how_to_play_button.collidepoint(event.pos):
+                        self.game_state = "how_to_play"
+                # close the how to play popup
+                elif self.game_state == "how_to_play":
+                    if self.how_to_play_close_button.collidepoint(event.pos):
+                        self.close_popup()
                 # check how many players the user selected
                 elif self.game_state == "select_players":
                     if self.one_player_button.collidepoint(event.pos):
@@ -532,6 +597,8 @@ class Game:
                     if self.get_results_stage() >= self.get_final_results_stage():
                         if self.continue_button.collidepoint(event.pos):
                             self.next_level()
+                        elif self.replay_button.collidepoint(event.pos):
+                            self.restart_level()
                         elif self.complete_menu_button.collidepoint(event.pos):
                             self.open_menu_confirmation()
                 # return to the start screen after completing the game
@@ -705,10 +772,46 @@ class Game:
         # draw the menu buttons
         self.draw_button(self.play_button, "PLAY", hover=hover)
         self.draw_button(self.levels_button, "LEVELS", hover=hover)
+        self.draw_button(self.how_to_play_button, "HOW TO PLAY", hover=hover)
         # display the saved high score for each game mode
         self.draw_text(f"1 PLAYER HIGH SCORE: {self.high_score_single:06d}", 28, WHITE, WIDTH/2, 825)
         self.draw_text(f"2 PLAYER HIGH SCORE: {self.high_score_multi:06d}", 28, WHITE, WIDTH/2, 870)
 
+    def draw_how_to_play(self):
+        # display the start screen behind the popup
+        self.draw_start_screen()
+        self.draw_popup(self.how_to_play_panel)
+        self.draw_text("HOW TO PLAY", 56, WHITE, WIDTH/2, 144)
+        # display the single player controls
+        self.draw_text("1 PLAYER", 36, WHITE, WIDTH/2, 210)
+        self.draw_text("[A/D] or [LEFT/RIGHT] to move", 28, WHITE, WIDTH/2, 255)
+        self.draw_text("[W] or [UP] to jump", 28, WHITE, WIDTH/2, 287)
+        self.draw_text(r"[R] or [\] to restart level", 28, WHITE, WIDTH/2, 319)
+        self.draw_text("[G] or [/] to return to level 1", 28, WHITE, WIDTH/2, 351)
+        # separate the game modes
+        pg.draw.line(self.screen, SILVER, (85, 393), (715, 393), 1)
+        # display the multiplayer controls side by side
+        self.draw_text("2 PLAYER", 36, WHITE, WIDTH/2, 410)
+        self.draw_text("PLAYER 1 - RED", 32, PLAYER1_COLOR, 225, 459)
+        self.draw_text("PLAYER 2 - GREEN", 32, PLAYER2_COLOR, 575, 459)
+        # display player 1's controls
+        self.draw_text("[LEFT/RIGHT] to move", 28, WHITE, 225, 505)
+        self.draw_text("[UP] to jump", 28, WHITE, 225, 539)
+        self.draw_text(r"[\] to restart level", 28, WHITE, 225, 573)
+        self.draw_text("[/] to return to level 1", 28, WHITE, 225, 607)
+        # display player 2's controls
+        self.draw_text("[A/D] to move", 28, WHITE, 575, 505)
+        self.draw_text("[W] to jump", 28, WHITE, 575, 539)
+        self.draw_text("[R] to restart level", 28, WHITE, 575, 573)
+        self.draw_text("[G] to return to level 1", 28, WHITE, 575, 607)
+        # display the shortcuts shared by both game modes
+        pg.draw.line(self.screen, SILVER, (85, 655), (715, 655), 1)
+        self.draw_text("BOTH MODES: PRESS [ENTER] TWICE QUICKLY", 28, WHITE, WIDTH/2, 680)
+        self.draw_text("to skip level completion animations", 28, WHITE, WIDTH/2, 715)
+        self.draw_text("[ESC] to pause or resume gameplay", 28, WHITE, WIDTH/2, 752)
+        # draw the button used to close the popup
+        self.draw_button(self.how_to_play_close_button, "OK")
+    
     def draw_player_selection(self):
         # draw the appropriate screen behind the popup
         if self.mode_origin == "start":
@@ -934,49 +1037,74 @@ class Game:
             self.draw_text("PLAYER 1", 36, PLAYER1_COLOR, WIDTH*3/4, label_y)
             self.draw_player_result_status(self.player, WIDTH*3/4)
             self.draw_level_results(self.player, self.score, WIDTH*3/4, PLAYER1_COLOR)
-        # position the buttons below the score calculations
-        self.continue_button.y = 760
-        self.complete_menu_button.y = 870
         # only allow hover effects when no popup is open
         hover = self.game_state == "level_complete"
         # reveal the buttons once the score calculation is complete
         if self.get_results_stage() >= self.get_final_results_stage():
             self.draw_button(self.continue_button, "CONTINUE", hover=hover)
+            self.draw_button(self.replay_button, "REPLAY LEVEL", hover=hover)
             self.draw_button(self.complete_menu_button, "MAIN MENU", hover=hover)
 
+    def get_run_stat_rows(self, player_number):
+        # retrieve the selected player's statistics
+        stats = self.run_stats[player_number]
+        # only count levels containing spikes toward flawless levels
+        flawless = (f"{stats['flawless']} / {self.hazard_levels_played}" if self.hazard_levels_played > 0 else "N/A")
+        # format each statistic for the completion screen
+        return [
+            ("COMPLETION TIME", self.format_time(stats["time"])),
+            ("COINS COLLECTED", str(stats["coins"])),
+            ("INCOMPLETE LEVELS", f"{stats['incomplete']} / {self.levels_played}"),
+            ("HEARTS LOST", str(stats["hearts_lost"])),
+            ("FLAWLESS LEVELS", flawless),
+            ("TOTAL JUMPS", str(stats["jumps"]))
+        ]
+    
     def draw_game_over_screen(self):
-        # draw the menu background
+        # draw the menu background and completion title
         self.draw_menu_background()
-        # display the game completion message
-        self.draw_text("GAME COMPLETE!", 64, WHITE, WIDTH/2, 160)
-        # display the regular single player completion screen
+        self.draw_text("GAME COMPLETE!", 64, WHITE, WIDTH/2, 75)
+        # display the single player final scores
         if self.player_count == 1:
-            self.draw_text(f"FINAL SCORE: {self.score:06d}", 36, GOLD, WIDTH/2, 280)
-            self.draw_text(f"HIGH SCORE: {self.get_high_score():06d}", 30, WHITE, WIDTH/2, 350)
-            # position the return to home button
-            self.back_button.y = 660
-        # display the multiplayer completion screen
+            self.draw_text(f"FINAL SCORE: {self.score:06d}", 44, GOLD, WIDTH/2, 175)
+            self.draw_text(f"HIGH SCORE: {self.get_high_score():06d}", 30, WHITE, WIDTH/2, 240)
+        # display the multiplayer final scores
         else:
-            # display player 2's final score on the left
-            self.draw_text("PLAYER 2", 40, PLAYER2_COLOR, WIDTH/4, 275)
-            self.draw_text(f"{self.score2:06d}", 48, PLAYER2_COLOR, WIDTH/4, 335)
-            # display player 1's final score on the right
-            self.draw_text("PLAYER 1", 40, PLAYER1_COLOR, WIDTH*3/4, 275)
-            self.draw_text(f"{self.score:06d}", 48, PLAYER1_COLOR, WIDTH*3/4, 335)
-            # determine which player won the game
+            self.draw_text("PLAYER 2", 36, PLAYER2_COLOR, WIDTH/4, 165)
+            self.draw_text(f"{self.score2:06d}", 48, PLAYER2_COLOR, WIDTH/4, 215)
+            self.draw_text("PLAYER 1", 36, PLAYER1_COLOR, WIDTH*3/4, 165)
+            self.draw_text(f"{self.score:06d}", 48, PLAYER1_COLOR, WIDTH*3/4, 215)
+            # determine which player won
             if self.score > self.score2:
                 winner_text = "PLAYER 1 WINS!"
             elif self.score2 > self.score:
                 winner_text = "PLAYER 2 WINS!"
             else:
                 winner_text = "IT'S A TIE!"
-            # display the winner
-            self.draw_text(winner_text, 56, GOLD, WIDTH/2, 440)
-            # display the high score
-            self.draw_text(f"HIGH SCORE: {self.get_high_score():06d}", 30, WHITE, WIDTH/2, 550)
-            # position the return to home button
-            self.back_button.y = 660
+            self.draw_text(winner_text, 44, GOLD, WIDTH/2, 280)
+            self.draw_text(f"HIGH SCORE: {self.get_high_score():06d}", 30, WHITE, WIDTH/2, 335)
+        # display the run statistics
+        self.draw_text("RUN STATISTICS", 40, WHITE, WIDTH/2, 390)
+        rows1 = self.get_run_stat_rows(1)
+        rows2 = self.get_run_stat_rows(2)
+        # display each statistic
+        for i, (label, value1) in enumerate(rows1):
+            y = 445 + i * 45
+            # display single player statistics in two columns
+            if self.player_count == 1:
+                self.draw_text(label, 28, WHITE, 270, y)
+                self.draw_text(value1, 30, WHITE, 585, y)
+            # display multiplayer statistics side by side
+            else:
+                self.draw_text(rows2[i][1], 30, PLAYER2_COLOR, 150, y)
+                self.draw_text(label, 28, WHITE, WIDTH/2, y)
+                self.draw_text(value1, 30, PLAYER1_COLOR, 650, y)
+        # display the statistics shared by both players
+        pg.draw.line(self.screen, WHITE, (100, 720), (700, 720), 2)
+        self.draw_text(f"LEVEL RESETS: {self.level_resets}", 32, WHITE, WIDTH/2, 740)
+        self.draw_text(f"TOTAL PLAYTIME: {self.format_time(self.total_playtime)}", 32, WHITE, WIDTH/2, 785)
         # allow the players to return to the main menu
+        self.back_button.y = 870
         self.draw_button(self.back_button, "RETURN TO HOME", 30, hover=self.game_state == "game_over")
 
     def get_high_score(self):
@@ -1058,6 +1186,9 @@ class Game:
         if self.game_state == "playing":
             # advance the active gameplay clock
             self.active_time += self.animation_dt
+            # count active playtime, including attempts that are later reset
+            if self.completion_start is None:
+                self.total_playtime += self.animation_dt
             # update the tutorial message
             self.update_tutorial()
             # update all sprites, including both players
@@ -1372,15 +1503,10 @@ class Game:
             if elapsed >= TUTORIAL_DELAY:
                 progress = (elapsed - TUTORIAL_DELAY) / TUTORIAL_FADE_DURATION
                 opacity = int(255 * (1 - progress))
+        # retrieve the tutorial's position for the current level
+        tutorial_y = TUTORIAL_POSITIONS.get(self.current_level + 1, TUTORIAL_Y)
         # draw the tutorial message
-        self.draw_text(
-            self.tutorial_message,
-            TUTORIAL_FONT_SIZE,
-            TUTORIAL_COLOR,
-            WIDTH / 2,
-            TUTORIAL_Y,
-            opacity
-        )
+        self.draw_text(self.tutorial_message, TUTORIAL_FONT_SIZE, TUTORIAL_COLOR, WIDTH / 2, tutorial_y, opacity)
     
     def draw_portal_progress(self):
         # retrieve the current portal activations
@@ -1439,6 +1565,8 @@ class Game:
         # draw the correct screen based on the current game state
         if self.game_state == "start":
             self.draw_start_screen()
+        elif self.game_state == "how_to_play":
+            self.draw_how_to_play()
         elif self.game_state == "select_players":
             self.draw_player_selection()
         elif self.game_state == "levels":
