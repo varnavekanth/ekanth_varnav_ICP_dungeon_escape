@@ -10,6 +10,9 @@ i used ChatGPT to help with brainstorming, coming up with equations, and debuggi
     time based scoring equation. prompt used was "I am creating a platformer game that uses a timer to track the
         player from the start of the level to the end and want to use collectible coins as a multiplier to the
         score. what different equations would be usable to calculate the overall score for a level?"
+    iris out transition. prompt used was "I am creating a platformer game and want to have an iris out effect
+        when the player reaches the level's destination and i need to transition to the level complete screen.
+        what would be the best way to go about this? I'm stuck and I need something to get me thinking.
     level generation. prompt used was "I am creating a platform game. the player can jump 3.5 blocks upward and
         with one jump, can clear 3 tiles. my game has coins, spikes, and an end portal. help me brainstorm
         different layouts i could have for my levels"
