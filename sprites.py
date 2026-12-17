@@ -79,6 +79,10 @@ class Player(Sprite):
         self.player_number = player_number
         # keep track of whether the player has reached the exit portal
         self.finished = False
+        # keep track of the player's portal activation progress
+        self.activating_portal = None
+        self.portal_activation_start = None
+        self.portal_completed_at = None
         # keep track of whether the player has lost all their hearts
         self.incomplete = False
         # keep track of the player's remaining health
@@ -538,6 +542,8 @@ class Player(Sprite):
         # check whether the player is touching any spikes
         for spike in self.game.all_spikes:
             if spike.touches_rect(self.damage_rect):
+                # cancel portal activation whenever the player hits a spike
+                self.reset_portal_activation()
                 # restart the damage flash animation
                 self.damage_flash_start = self.game.active_time
                 # choose the particle color based on the player
@@ -586,20 +592,86 @@ class Player(Sprite):
         # update the player's appearance
         self.animate()
     
+    def reset_portal_activation(self):
+        # clear the player's current portal activation
+        self.activating_portal = None
+        self.portal_activation_start = None
+    
     def check_portal(self):
         # only check portal collisions for active players
-        if not self.finished and not self.incomplete:
-            hits = pg.sprite.spritecollide(self, self.game.all_portals, False, collide_portal)
-            # mark the player as finished if they reach the exit portal
-            if hits:
-                self.finished = True
-                # clear any remaining spike damage effects
-                self.slowdown_until = 0
-                self.damage_flash_start = None
-                # remember which exit portal the player reached
-                self.game.last_exit_rect = hits[0].rect.copy()
-                # calculate and award the player's level score
-                self.calculate_level_score()
+        if self.finished or self.incomplete:
+            return
+        # check whether the player is touching any exit portals
+        hits = pg.sprite.spritecollide(self, self.game.all_portals, False, collide_portal)
+        # reset activation if the player leaves the portal
+        if not hits:
+            self.reset_portal_activation()
+            return
+        # continue activating the current portal if still touching it
+        if self.activating_portal in hits:
+            return
+        # begin activating a new portal
+        self.activating_portal = hits[0]
+        self.portal_activation_start = self.game.active_time
+    
+    def update_portal_activation(self):
+        # prevent finished or incomplete players from activating portals
+        if self.finished or self.incomplete:
+            return
+        # check whether the player is currently activating a portal
+        if self.activating_portal is None:
+            return
+        # calculate how long the player has been touching the portal
+        elapsed = self.game.active_time - self.portal_activation_start
+        # finish the level once the portal is fully activated
+        if elapsed >= PORTAL_ACTIVATION_TIME:
+            self.finished = True
+            # remember when the portal was fully activated
+            self.portal_completed_at = self.game.active_time
+            # clear any remaining spike damage effects
+            self.slowdown_until = 0
+            self.damage_flash_start = None
+            # remember which exit portal the player activated
+            self.game.last_exit_rect = self.activating_portal.rect.copy()
+            # calculate and award the player's level score
+            self.calculate_level_score()
+    
+    def get_portal_activation_opacity(self):
+        # hide feedback if the player is not activating a portal
+        if self.activating_portal is None or self.incomplete:
+            return 0
+        # keep the feedback fully visible during activation
+        if not self.finished:
+            return 1
+        # keep the final activated portal visible during the transition
+        if (
+            self.game.completion_start is not None
+            and self.portal_completed_at == self.game.completion_start
+            and self.activating_portal.rect == self.game.last_exit_rect
+        ):
+            return 1
+        # calculate the time since the player completed activation
+        elapsed = self.game.active_time - self.portal_completed_at
+        # keep the feedback fully visible during the initial hold
+        if elapsed < PORTAL_PROGRESS_HOLD:
+            return 1
+        # gradually fade out the feedback
+        fade_elapsed = elapsed - PORTAL_PROGRESS_HOLD
+        opacity = 1 - fade_elapsed / PORTAL_PROGRESS_FADE
+        return max(0, min(1, opacity))
+    
+    def get_portal_activation_progress(self):
+        # hide the progress bar once the feedback has faded out
+        if self.get_portal_activation_opacity() <= 0:
+            return None
+        # keep completed progress bars completely filled
+        if self.finished:
+            return 1.0
+        # calculate the player's current activation progress
+        elapsed = self.game.active_time - self.portal_activation_start
+        progress = elapsed / PORTAL_ACTIVATION_TIME
+        # keep progress between zero and one
+        return max(0, min(1, progress))
     
     def check_grounded(self):
         # prevent rising players from being considered grounded
@@ -675,6 +747,9 @@ class Player(Sprite):
         self.update_vertical_movement()
         # move the player and check for collisions in smaller steps
         hit_spike = self.move_with_collisions()
+        # update portal activation after all movement and collisions
+        if not hit_spike:
+            self.update_portal_activation()
         # check whether the player is standing on a wall
         self.grounded = self.check_grounded()
         # reset jumping if the player has landed
@@ -887,6 +962,20 @@ class Portal(Sprite):
         # display the correct frame
         self.image = self.idle_frames[self.current_frame]
 
+    def apply_activation_brightness(self, progress):
+        # retrieve the current portal animation frame
+        frame = self.idle_frames[self.current_frame]
+        # display the normal frame if no activation is occurring
+        if progress <= 0:
+            self.image = frame
+            return
+        # calculate the brightness based on activation progress
+        brightness = int(PORTAL_MAX_BRIGHTNESS * progress)
+        # create a copy that preserves the sprite's transparency
+        self.image = frame.convert_alpha()
+        # brighten the visible portal without modifying the original frame
+        self.image.fill((brightness, brightness, brightness), special_flags=pg.BLEND_RGB_ADD)
+    
     def update(self):
         # animate the portal
         self.animate()
