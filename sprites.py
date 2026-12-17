@@ -146,7 +146,6 @@ class Player(Sprite):
         # keep track of the jump forgiveness windows
         self.coyote_until = None
         self.jump_buffer_until = None
-        print("player initialized...")
 
     def update_timer(self):
         # stop updating the timer once the player is finished or incomplete
@@ -821,7 +820,6 @@ class Wall(Sprite):
         self.y = y*TILESIZE
         self.rect.x = self.x
         self.rect.y = self.y
-        print("wall initialized...")
 
 class HUDTile(Sprite):
     def __init__(self, game, x, y):
@@ -857,7 +855,6 @@ class Particle(Sprite):
         self.speed = 0.75
         # save the active gameplay time when the particle is created
         self.spawn_time = self.game.active_time
-        print("particle initialized...")
 
     def update(self):
         # update the particle's pos based on its velocity
@@ -889,7 +886,6 @@ class Coin(Sprite):
         self.pos = vec(x*TILESIZE, y*TILESIZE)
         self.rect.x = self.pos.x
         self.rect.y = self.pos.y
-        print("coin initialized")
 
     def load_images(self):
         # load the four frames used for the coin's animation
@@ -946,7 +942,6 @@ class Portal(Sprite):
         # create a smaller hitbox centered on the portal
         self.hit_rect = PORTAL_HIT_RECT.copy()
         self.hit_rect.center = self.rect.center
-        print("portal initialized...")
 
     def load_images(self):
         # load the four frames used for the portal's animation

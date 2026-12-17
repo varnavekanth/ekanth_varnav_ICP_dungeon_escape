@@ -21,7 +21,6 @@ class Map:
         # find the width and height of the map in pixels
         self.width = self.tilewidth * TILESIZE
         self.height = self.tileheight * TILESIZE
-        print("map instantiated")
 
 # create the Spritesheet class so we can get images from the sprite sheet
 class Spritesheet:

@@ -1,6 +1,23 @@
 # this file was created by Varnav Ekanth
 # code inspired by game dev Chris Bradfield who was inspired by Notch
 
+'''
+chunks of logic/code were created with the help of my parents, namely:
+    popup menus/overlays, spikes/logic related to spikes, player movement overhaul (pushed to github on Dec 15)
+    changes in hitbox logic and collison detection (same Dec 15th push), coyote time and jump buffering
+
+i used ChatGPT to help with brainstorming, coming up with equations, and debugging in these places:
+    time based scoring equation. prompt used was "I am creating a platformer game that uses a timer to track the
+        player from the start of the level to the end and want to use collectible coins as a multiplier to the
+        score. what different equations would be usable to calculate the overall score for a level?"
+    level generation. prompt used was "I am creating a platform game. the player can jump 3.5 blocks upward and
+        with one jump, can clear 3 tiles. my game has coins, spikes, and an end portal. help me brainstorm
+        different layouts i could have for my levels"
+    debugging. prompts used were along the lines of "I implemented [xx] feature into my code, but [xx] is going
+        wrong. I've tried doing [xx] but it's still not working. is there something i might be missing or another
+        strategy i can try to debug this?"
+'''
+
 # import the pygame module as pg so that we can use it within our code
 import pygame as pg
 # import path from os so we can use it in our code here
@@ -24,16 +41,19 @@ Process: cursor position, position of the player, score, enemy position, velocit
 
 Output: graphics (things are drawn), sound (jump, power up, walking), haptics
 
-GOALS: reach end of level in fastest time possible; collect coins along the way; avoid spikes
+GOALS: reach the end of the level as quickly as possible; collect coins along the way; avoid spikes;
+        maximize score across all levels
 
-RULES: collecting coins adds a score multiplier; initial score based on time to complete level;
-        hitting a spike causes player movement to slow down
+RULES: collecting coins increases the score multiplier; the base score depends on level completion time;
+        hitting spikes removes hearts and temporarily slows movement; losing all hearts results in an incomplete;
+        exit portals require sustained contact to activate
 
-FEEDBACK: sound effects when jumping, collecting coins, landing on/smashing into walls;
-        coins explode into particles when collected; player animates when moving left/right/jump;
-        player flashes red when hitting spike
+FEEDBACK: sound effects for jumping, collecting coins, and collisions; particle effects for coin collection and
+        spike collisions; damage flashes and slowdown tints; portal activation progress bars; animated level
+        transitions and score calculations
 
-FREEDOM: can move left/right/jump; collect coins
+FREEDOM: players can move, jump, explore alternate paths, collection optional coins, choose between available
+        exits, and replay levels
 '''
 
 # create the class Game
@@ -70,12 +90,16 @@ class Game:
         self.level_start_score2 = 0
         # remember which screen opened the player selection popup
         self.mode_origin = "start"
-        # create a list of the ten levels in the game
+        # create a list of all playable levels in the game
         self.levels = [path.join(LEVEL_FOLDER, f"level{i}.txt") for i in range(1, LEVEL_COUNT + 1)]
         # keep track of which level the player is on
         self.current_level = 0
         # keep track of whether the player has completed the game
         self.game_completed = False
+        # keep track of whether the current run qualifies for a high score
+        self.high_score_eligible = False
+        # keep track of whether the current run set a new high score
+        self.new_high_score = False
         # keep track of which screen is currently being displayed
         self.game_state = "start"
         # remember which screen opened the menu confirmation popup
@@ -294,6 +318,10 @@ class Game:
         self.player_count = player_count
         self.current_level = level
         self.game_completed = False
+        # only runs starting from level 1 qualify for high scores
+        self.high_score_eligible = (level == 0)
+        # reset the new high score indicator
+        self.new_high_score = False
         # load the selected level and begin gameplay
         self.new()
         self.game_state = "playing"
@@ -301,8 +329,6 @@ class Game:
     def restart_level(self):
         # count the discarded level attempt
         self.level_resets += 1
-        # save any new high score before resetting the scores
-        self.save_high_score()
         # remove the points both players earned during the current level
         self.score = self.level_start_score
         self.score2 = self.level_start_score2
@@ -313,8 +339,6 @@ class Game:
         self.game_state = "playing"
 
     def restart_game(self):
-        # save the current score if it is a new high score
-        self.save_high_score()
         # stop any sound effects currently playing
         pg.mixer.stop()
         # reset the entire game and start at level 1
@@ -327,8 +351,6 @@ class Game:
         self.game_state = "confirm_menu"
 
     def return_to_menu(self):
-        # save any new high score before resetting the game
-        self.save_high_score()
         # stop any sound effects currently playing
         pg.mixer.stop()
         # reset both players' progress
@@ -341,6 +363,9 @@ class Game:
         self.current_level = 0
         self.player_count = 1
         self.game_completed = False
+        # clear the high score status of the previous run
+        self.high_score_eligible = False
+        self.new_high_score = False
         # return to the game's start screen
         self.game_state = "start"
     
@@ -407,8 +432,9 @@ class Game:
         else:
             # mark the game as completed
             self.game_completed = True
-            self.save_high_score()
             self.game_state = "game_over"
+            # check whether the completed run set a new high score
+            self.save_high_score()
     
     def run(self):
         # uses events that happen to influence how it's drawn
@@ -484,9 +510,8 @@ class Game:
     def events(self):
         # look through all events that occur in the game
         for event in pg.event.get():
-            # save the high score and close the game
+            # close the game
             if event.type == pg.QUIT:
-                self.save_high_score()
                 self.playing = False
                 self.running = False
                 return
@@ -1064,10 +1089,14 @@ class Game:
         # draw the menu background and completion title
         self.draw_menu_background()
         self.draw_text("GAME COMPLETE!", 64, WHITE, WIDTH/2, 75)
+        # highlight a new record on the final results screen
+        high_score_label = "NEW HIGH SCORE!" if self.new_high_score else "HIGH SCORE:"
+        high_score_color = GOLD if self.new_high_score else WHITE
+        high_score_text = f"{high_score_label} {self.get_high_score():06d}"
         # display the single player final scores
         if self.player_count == 1:
             self.draw_text(f"FINAL SCORE: {self.score:06d}", 44, GOLD, WIDTH/2, 175)
-            self.draw_text(f"HIGH SCORE: {self.get_high_score():06d}", 30, WHITE, WIDTH/2, 240)
+            self.draw_text(high_score_text, 30, high_score_color, WIDTH/2, 240)
         # display the multiplayer final scores
         else:
             self.draw_text("PLAYER 2", 36, PLAYER2_COLOR, WIDTH/4, 165)
@@ -1082,7 +1111,7 @@ class Game:
             else:
                 winner_text = "IT'S A TIE!"
             self.draw_text(winner_text, 44, GOLD, WIDTH/2, 280)
-            self.draw_text(f"HIGH SCORE: {self.get_high_score():06d}", 30, WHITE, WIDTH/2, 335)
+            self.draw_text(high_score_text, 30, high_score_color, WIDTH/2, 335)
         # display the run statistics
         self.draw_text("RUN STATISTICS", 40, WHITE, WIDTH/2, 390)
         rows1 = self.get_run_stat_rows(1)
@@ -1108,28 +1137,30 @@ class Game:
         self.draw_button(self.back_button, "RETURN TO HOME", 30, hover=self.game_state == "game_over")
 
     def get_high_score(self):
-        # find the highest individual score in multiplayer
+        # return the saved record for the current game mode
         if self.player_count == 2:
-            return max(self.high_score_multi, self.score, self.score2)
-        # find the highest score in single player
-        else:
-            return max(self.high_score_single, self.score)
-    
+            return self.high_score_multi
+        return self.high_score_single
+
     def save_high_score(self):
-        # find the highest individual score
-        new_high_score = self.get_high_score()
-        # save the multiplayer high score
+        # only completed runs that started at level 1 can set records
+        if not self.high_score_eligible or not self.game_completed or self.game_state != "game_over":
+            return
+        # multiplayer records use the highest individual score
         if self.player_count == 2:
-            if new_high_score > self.high_score_multi:
-                self.high_score_multi = new_high_score
+            new_score = max(self.score, self.score2)
+            if new_score > self.high_score_multi:
                 with open(self.multi_save_file, 'w') as file:
-                    file.write(str(self.high_score_multi))
-        # save the single player high score
+                    file.write(str(new_score))
+                self.high_score_multi = new_score
+                self.new_high_score = True
         else:
-            if new_high_score > self.high_score_single:
-                self.high_score_single = new_high_score
+            new_score = self.score
+            if new_score > self.high_score_single:
                 with open(self.single_save_file, 'w') as file:
-                    file.write(str(self.high_score_single))
+                    file.write(str(new_score))
+                self.high_score_single = new_score
+                self.new_high_score = True
     
     def open_completion_screen(self, skip_animation=False):
         # determine whether the score animation should be skipped
@@ -1203,8 +1234,6 @@ class Game:
             if level_finished:
                 if self.completion_start is None:
                     self.completion_start = self.active_time
-                    # save any new high score
-                    self.save_high_score()
                 # calculate how long the transition has been playing
                 elapsed = self.active_time - self.completion_start
                 # calculate the total duration of the transition
