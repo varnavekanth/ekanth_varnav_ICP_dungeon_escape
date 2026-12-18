@@ -19,6 +19,9 @@ i used ChatGPT to help with brainstorming, coming up with equations, and debuggi
     debugging. prompts used were along the lines of "I implemented [xx] feature into my code, but [xx] is going
         wrong. I've tried doing [xx] but it's still not working. is there something i might be missing or another
         strategy i can try to debug this?"
+
+pretty much every other instance i resorted to the python documentation and used a few youtube videos but i
+    don't have the links to those youtube videos :(
 '''
 
 # import the pygame module as pg so that we can use it within our code
